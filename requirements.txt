@@ -1,0 +1,13 @@
+# --- Generation (the "G" in RAG) ---
+# Google's official, current Gemini SDK. Import as `from google import genai`.
+google-genai
+
+# --- Embeddings (turning text into vectors, locally & for free) ---
+# Pulls in torch + transformers on first install (this is the big download).
+sentence-transformers
+
+# --- Vector math (our hand-rolled vector store uses plain NumPy) ---
+numpy
+
+# --- Convenience: load GEMINI_API_KEY from a .env file ---
+python-dotenv
