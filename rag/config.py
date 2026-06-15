@@ -35,6 +35,14 @@ CHUNK_OVERLAP = 20   # words shared between consecutive chunks (preserves cross-
 # may miss relevant info. 3 is a sensible starting point.
 TOP_K = 3
 
+# --- Hybrid search (optional extra; see rag/keyword_search.py + rag/hybrid.py) -
+# Reciprocal Rank Fusion blends the keyword and semantic rankings. A chunk sitting
+# at rank r contributes 1 / (RRF_K + r) to its fused score. RRF_K dampens how much
+# the very top ranks dominate: small => rank #1 wins big; large => ranks matter less
+# and agreement across both searches matters more. 60 is the value from the original
+# RRF paper and a fine default.
+RRF_K = 60
+
 # --- Generation (Gemini) -----------------------------------------------------
 # A "flash" model: fast and cheap, ideal for learning. If this exact ID 404s on
 # your key, list available models (see rag/generator.py) and update this string.

@@ -31,8 +31,12 @@ Always use the project virtualenv at `.venv/` (this is not a git repo and assume
 # Run any pipeline stage standalone to inspect its output (the learning mechanism):
 .venv/bin/python -m rag.loader               # Step 1: docs -> chunks
 .venv/bin/python -m rag.embeddings           # Step 2: text -> vectors + cosine demo
-.venv/bin/python -m rag.vector_store         # Step 3: cosine top-k retrieval over real docs
+.venv/bin/python -m rag.vector_store         # Step 3: cosine top-k retrieval (+ metadata filter demo)
 .venv/bin/python -m rag.generator            # Step 4: Gemini answers from given context (needs key)
+
+# Optional retrieval extras (build on Step 3; off by default in the pipeline):
+.venv/bin/python -m rag.keyword_search       # Step 3b: literal keyword search (no model/key)
+.venv/bin/python -m rag.hybrid               # Step 3c: keyword + semantic fused with RRF
 ```
 
 There is **no test suite and no linter** configured. Verification is done by running the
@@ -58,6 +62,18 @@ QUERYING (rag/pipeline.answer, via ask.py):
 → `vector_store` → `generator`, assembled by `pipeline`. `index.py` and `ask.py` are thin CLIs
 over `pipeline`.
 
+**Optional retrieval extras (Step 3+).** Three additions illustrate more advanced retrieval; they
+are **off by default** — the default path is still pure semantic top-k, so `index.py`/`ask.py`
+behave exactly as before:
+- *Metadata filter* — `VectorStore.search(..., where=<predicate on Chunk>)` ranks first, then skips
+  chunks the predicate rejects (e.g. `where=lambda c: c.source == "pricing.md"`).
+- *Keyword search* — `rag/keyword_search.py` (`KeywordIndex`) scores by literal query-term density.
+  It's the lexical counterpart to embeddings: no model, no key, built on the fly from `store.chunks`
+  (deliberately **not** persisted — it's free to rebuild). Comments point to BM25 as the real upgrade.
+- *Hybrid search* — `rag/hybrid.py` runs keyword + semantic and fuses them with Reciprocal Rank
+  Fusion (`reciprocal_rank_fusion`), then `hybrid_search`. `pipeline.answer(q, where=…, use_hybrid=True)`
+  is the single entry point that turns these on. The browser doc `docs/rag-concepts.html` has a §3+ section.
+
 Things that span files and are easy to get wrong:
 
 - **All tunables live in `rag/config.py`** — model names, `CHUNK_SIZE`/`CHUNK_OVERLAP` (measured
@@ -67,8 +83,12 @@ Things that span files and are easy to get wrong:
   Persistence honours this — `index/vectors.npy` (the matrix) and `index/chunks.json` (text +
   source metadata) are row-aligned. Anything that reorders/filters one must do the same to the other.
 - **Cosine = normalize then dot product.** `vector_store.search` normalizes rows + query and
-  takes `argsort(-scores)[:k]`. `embed_texts` returns raw (un-normalized) vectors on purpose;
-  normalization happens at search time.
+  walks `argsort(-scores)` best-first (skipping any `where`-rejected chunks) until it has `k`.
+  `embed_texts` returns raw (un-normalized) vectors on purpose; normalization happens at search time.
+- **RRF fuses by *rank*, not score, on purpose** (`rag/hybrid.py`): cosine (∈ [-1,1]) and the keyword
+  density score live on different scales, so they are not summable. `reciprocal_rank_fusion` ignores the
+  incoming scores and uses only list position (`1/(RRF_K+rank)`). Don't "fix" it by adding raw scores.
+  Its keyword twin keeps the same parallel-array discipline: `KeywordIndex.tokens[i]` aligns with `chunks[i]`.
 - **Lazy, deferred imports are intentional**, not accidental: `sentence_transformers` is imported
   inside `embeddings.get_model()` and `generate` is imported inside `pipeline.answer()`, so that
   key-free / model-free steps stay cheap and don't require a Gemini key. Keep them lazy.

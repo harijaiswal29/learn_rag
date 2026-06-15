@@ -17,6 +17,14 @@ THE SEARCH ALGORITHM
      (For length-1 vectors, dot product == cosine similarity.)
   4. Take the indices of the k highest scores. Those are our most relevant chunks.
 
+METADATA FILTERING (the optional `where` argument)
+--------------------------------------------------
+Sometimes you don't want to search *everything* — e.g. "only answer from pricing.md".
+Each chunk carries metadata (its `source` and `chunk_index`; see loader.Chunk), so we
+can let the caller pass a predicate that decides which chunks are even eligible. We rank
+*first* and then skip the chunks that fail the predicate — exactly like the "Metadata
+Filter" stage in a search diagram strikes rows out of an already-ranked list.
+
 Run this file directly:
     python -m rag.vector_store
 """
@@ -24,6 +32,7 @@ Run this file directly:
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import asdict
 from pathlib import Path
 
@@ -49,11 +58,20 @@ class VectorStore:
         else:
             self.vectors = np.vstack([self.vectors, vectors])
 
-    def search(self, query_vec: np.ndarray, k: int = TOP_K) -> list[tuple[Chunk, float]]:
+    def search(
+        self,
+        query_vec: np.ndarray,
+        k: int = TOP_K,
+        where: Callable[[Chunk], bool] | None = None,
+    ) -> list[tuple[Chunk, float]]:
         """Return the k most similar chunks to `query_vec`, best first.
 
         Each result is a (Chunk, score) pair, where score is the cosine similarity
         in [-1, 1] (higher = more similar).
+
+        `where` is an optional metadata filter: a function taking a Chunk and
+        returning True to keep it. Only chunks that pass are eligible, e.g.
+            store.search(q, where=lambda c: c.source == "pricing.md")
         """
         if self.vectors is None or len(self.chunks) == 0:
             return []
@@ -68,9 +86,19 @@ class VectorStore:
         # 3. One dot product per stored vector == one cosine score per chunk.
         scores = normalized @ q  # shape (N,)
 
-        # 4. argsort gives ascending order; negate to get the top-k descending.
-        top_indices = np.argsort(-scores)[:k]
-        return [(self.chunks[i], float(scores[i])) for i in top_indices]
+        # 4. argsort gives ascending order; negate to walk chunks best-first.
+        #    We collect until we have k, skipping any the metadata filter rejects.
+        #    (Filtering after ranking, not before, keeps this transparent: the score
+        #    of each kept chunk is unaffected by which others were filtered out.)
+        results: list[tuple[Chunk, float]] = []
+        for i in np.argsort(-scores):
+            chunk = self.chunks[i]
+            if where is not None and not where(chunk):
+                continue
+            results.append((chunk, float(scores[i])))
+            if len(results) == k:
+                break
+        return results
 
     # --- Persistence ---------------------------------------------------------
     # Indexing (embedding every chunk) is the slow part, so we do it once and save
@@ -108,8 +136,18 @@ if __name__ == "__main__":
     print(f"Indexed {len(store.chunks)} chunks.\n")
 
     question = "How much does the Pro plan cost?"
+    query_vec = embed_query(question)
     print(f"Query: {question!r}\n")
-    for rank, (chunk, score) in enumerate(store.search(embed_query(question)), start=1):
+    for rank, (chunk, score) in enumerate(store.search(query_vec), start=1):
+        preview = chunk.text[:160] + ("…" if len(chunk.text) > 160 else "")
+        print(f"#{rank}  score={score:.3f}  [{chunk.source} #{chunk.chunk_index}]")
+        print(f"     {preview}\n")
+
+    # Same query, but restricted to one document via the metadata filter. Notice the
+    # results can only come from faq.md now — every other source is ineligible.
+    print("--- same query, filtered to source == 'faq.md' ---\n")
+    only_faq = store.search(query_vec, where=lambda c: c.source == "faq.md")
+    for rank, (chunk, score) in enumerate(only_faq, start=1):
         preview = chunk.text[:160] + ("…" if len(chunk.text) > 160 else "")
         print(f"#{rank}  score={score:.3f}  [{chunk.source} #{chunk.chunk_index}]")
         print(f"     {preview}\n")

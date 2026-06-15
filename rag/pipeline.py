@@ -16,6 +16,7 @@ that cost once at index time and reuse the saved index for fast queries.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from rag.config import TOP_K
@@ -46,8 +47,22 @@ class Answer:
     retrieved: list[tuple[Chunk, float]]
 
 
-def answer(question: str, store: VectorStore | None = None, k: int = TOP_K) -> Answer:
-    """QUERYING flow: embed the question, retrieve, then generate a grounded answer."""
+def answer(
+    question: str,
+    store: VectorStore | None = None,
+    k: int = TOP_K,
+    *,
+    where: Callable[[Chunk], bool] | None = None,
+    use_hybrid: bool = False,
+) -> Answer:
+    """QUERYING flow: embed the question, retrieve, then generate a grounded answer.
+
+    The defaults reproduce the original pure-semantic pipeline. The two keyword-only
+    options expose the optional retrieval extras (see vector_store / keyword_search /
+    hybrid):
+      - `where`: a metadata filter (e.g. ``lambda c: c.source == "pricing.md"``).
+      - `use_hybrid`: also run keyword search and fuse the two rankings with RRF.
+    """
     # Importing generate() here keeps the (key-requiring) Gemini import out of the way
     # until generation is actually needed.
     from rag.generator import generate
@@ -55,8 +70,18 @@ def answer(question: str, store: VectorStore | None = None, k: int = TOP_K) -> A
     if store is None:
         store = VectorStore.load()  # load the index we built earlier
 
-    query_vec = embed_query(question)              # Step 2 (on the question)
-    retrieved = store.search(query_vec, k=k)       # Step 3
+    if use_hybrid:
+        # The keyword index needs no embeddings, so we build it on the fly from the
+        # chunks the vector store already holds — no extra persisted file required.
+        from rag.hybrid import hybrid_search
+        from rag.keyword_search import KeywordIndex
+
+        keyword_index = KeywordIndex(store.chunks)
+        retrieved = hybrid_search(question, store, keyword_index, k=k, where=where)
+    else:
+        query_vec = embed_query(question)               # Step 2 (on the question)
+        retrieved = store.search(query_vec, k=k, where=where)  # Step 3
+
     contexts = [chunk.text for chunk, _score in retrieved]
     text = generate(question, contexts)            # Step 4
     return Answer(text=text, retrieved=retrieved)
